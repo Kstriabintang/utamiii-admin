@@ -1,7 +1,7 @@
 // Dasbor Admin adindautami — sidebar + halaman, refresh mulus (patch, tanpa glitch), 2 background (galaxy/langit) interaktif mouse.
 // Login Supabase, RLS: hanya admin login yang membaca. Tanpa library. Mode uji tampilan: ?mock=1
 import { SUPABASE_URL, SUPABASE_ANON_KEY, isConfigured } from './config.js?v=2';
-import { BANK } from './bank.js?v=2';
+import { BANK } from './bank.js?v=3';
 
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const el=(t,c)=>{const n=document.createElement(t);if(c)n.className=c;return n;};
