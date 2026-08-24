@@ -1,6 +1,7 @@
 // Dasbor Admin adindautami — sidebar + halaman, refresh mulus (patch, tanpa glitch), 2 background (galaxy/langit) interaktif mouse.
 // Login Supabase, RLS: hanya admin login yang membaca. Tanpa library. Mode uji tampilan: ?mock=1
 import { SUPABASE_URL, SUPABASE_ANON_KEY, isConfigured } from './config.js?v=2';
+import { BANK } from './bank.js?v=1';
 
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const el=(t,c)=>{const n=document.createElement(t);if(c)n.className=c;return n;};
@@ -10,6 +11,11 @@ const SESSKEY='utami-admin-sess', THEMEKEY='utami-admin-theme', NOTIFKEY='utami-
 const MOCK=new URLSearchParams(location.search).get('mock')==='1';
 const POLL_MS=12000; let KKM=70; try{ KKM=parseInt(localStorage.getItem(KKMKEY))||70; }catch(e){}
 const MATERI='Magnet & Listrik';
+// ---- paket soal: utama (kisi-kisi, dgn diagram) + bank per topik/tingkat ----
+let PAKET=null; // diisi setelah QUESTIONS terdefinisi (di bawah)
+const pkOf=r=>(r&&r.paket&&PAKET&&PAKET[r.paket])?r.paket:'utama';
+const pkShort=k=>k==='utama'?'Utama':(PAKET[k]?PAKET[k].label.replace(' · ',' '):k);
+let PKSULIT='utama', PKBANK='utama';
 const KCOL=['#4f7dff','#9b6dff','#22c55e','#f59e0b','#ef4444','#22d3ee','#ec4899'];
 
 const I={
@@ -180,12 +186,15 @@ async function authedFetch(p){ let s=getSession(); if(!s)throw new Error('no-ses
 function logout(){ stopPoll(); clearSession(); renderLogin(); }
 
 // ================= DATA =================
+PAKET={ utama:{label:'Paket Utama',topik:'Magnet & Listrik',level:'Ujian',soal:QUESTIONS}, ...BANK };
+const PAKET_TOTAL=Object.values(PAKET).reduce((n,p)=>n+p.soal.length,0);
+const pkOptions=sel=>Object.entries(PAKET).map(([k,p])=>`<option value="${k}" ${k===sel?'selected':''}>${esc(k==='utama'?'Paket Utama':p.label)}</option>`).join('');
 let mockStore=null;
 function mockRows(){ const nm=['Ahmad Rizki','Siti Aisyah','Budi Santoso','Dewi Lestari','Eka Wulandari','Fajar Nugroho','Gita Rahmawati','Hadi Kusuma','Intan Permata','Joko Susilo','Kirana Dewi','Lukman Hakim','Mega Ayu','Naufal Rizky','Oktavia Sari','Putra Wijaya','Rani Kusuma','Surya Adi','Tari Melati','Umar Faruq'];
   const kls=['Kelas VI-A','Kelas VI-B','Kelas V-A','Kelas V-B','Kelas IV-A'], sk=['SDN 1 Cerdas Ceria','MI Nurul Ilmi'];
   const now=Date.now();
   return nm.map((n,i)=>{ const jw=QUESTIONS.map((Q,qi)=>(((i*7+qi*3)%10)<(i%20===0?10:(8-(i%6))))?Q.correct:(Q.correct+1)%4); const b=jw.filter((a,qi)=>a===QUESTIONS[qi].correct).length;
-    const ago=i<3? (2+i*3)*60*1000 : rnd14(); return {id:i+1,created_at:new Date(now-ago).toISOString(),nama:n,kelas:kls[i%5],sekolah:sk[i%2],jawaban:jw,benar:b,salah:20-b,nilai:b*5,jumlah_soal:20,durasi_detik:150+i*17%420}; });
+    const ago=i<3? (2+i*3)*60*1000 : rnd14(); return {id:i+1,created_at:new Date(now-ago).toISOString(),nama:n,kelas:kls[i%5],sekolah:sk[i%2],jawaban:jw,benar:b,salah:20-b,nilai:b*5,jumlah_soal:20,durasi_detik:150+i*17%420,paket:(i%5===1?'listrik-mudah':i%7===3?'magnet-sedang':i%9===4?'listrik-sulit':undefined)}; });
   function rnd14(){ return Math.floor((0.2+Math.random()*13.5)*864e5); } }
 async function loadRows(){ if(MOCK){ if(!mockStore) mockStore=mockRows(); return mockStore.map(r=>({...r})); }
   const r=await authedFetch('/rest/v1/hasil_kuis_utami?select=*&order=created_at.desc'); if(!r.ok){ if(r.status===401){logout();throw new Error('Sesi berakhir, login lagi.');} throw new Error('Gagal memuat data ('+r.status+').'); } return await r.json(); }
@@ -201,7 +210,7 @@ function renderLogin(){ app.innerHTML=`<div class="login-shell"><form class="log
   $('#loginform').addEventListener('submit',async e=>{ e.preventDefault(); const email=$('#email').value.trim(),pass=$('#pass').value,er=$('#loginerr');er.textContent=''; if(!email||!pass){er.textContent='Isi email dan kata sandi.';return;} const b=$('#loginbtn');b.disabled=true;b.innerHTML='<span class="spin"></span>'; try{ await login(email,pass); renderApp(); }catch(err){ er.textContent=err.message; b.disabled=false; b.textContent='Masuk'; } }); }
 
 // ================= APP SHELL =================
-let ROWS=[],VIEW=[],SORT={key:'created_at',dir:-1},FILTER={q:'',kelas:'',sekolah:''};
+let ROWS=[],VIEW=[],SORT={key:'created_at',dir:-1},FILTER={q:'',kelas:'',sekolah:'',paket:''};
 let prevMaxId=null,unseen=0,pollTimer=null,autoOn=true,PAGE='beranda',TAB='ringkasan';
 const NAV=[['beranda','Beranda','home'],['kuis','Kuis & Ujian','clipboard'],['siswa','Siswa','users'],['kelas','Kelas','grid'],['soal','Soal','book'],['hasil','Hasil & Nilai','chart'],['aktivitas','Aktivitas','activity'],['pengaturan','Pengaturan','settings']];
 
@@ -244,7 +253,7 @@ async function renderApp(){
   if(autoOn&&!MOCK) startPoll();
 }
 function updateNavCounts(){ const set=(id,v)=>{ const e=document.querySelector(`[data-cnt="${id}"]`); if(e) e.textContent=v; };
-  set('siswa',new Set(ROWS.map(r=>(r.nama||'')+'|'+(r.kelas||''))).size); set('hasil',ROWS.length); set('aktivitas',ROWS.length); set('soal',QUESTIONS.length); set('kelas',new Set(ROWS.map(r=>r.kelas)).size||''); }
+  set('siswa',new Set(ROWS.map(r=>(r.nama||'')+'|'+(r.kelas||''))).size); set('hasil',ROWS.length); set('aktivitas',ROWS.length); set('soal',PAKET_TOTAL); set('kelas',new Set(ROWS.map(r=>r.kelas)).size||''); }
 
 function renderPage(){ const c=$('#content'); if(!c) return;
   if(PAGE==='beranda') return paintBeranda(c);
@@ -280,7 +289,8 @@ function stats(rows){ const n=rows.length,arr=rows.map(r=>r.nilai);
   const uniq=new Set(rows.map(r=>`${(r.nama||'').toLowerCase()}|${(r.kelas||'').toLowerCase()}`)).size;
   const lulus=n?Math.round(rows.filter(r=>r.nilai>=KKM).length/n*100):0;
   const buckets=[{l:'0–20',a:0,b:20},{l:'21–40',a:21,b:40},{l:'41–60',a:41,b:60},{l:'61–80',a:61,b:80},{l:'81–100',a:81,b:100}]; buckets.forEach(k=>k.c=rows.filter(r=>r.nilai>=k.a&&r.nilai<=k.b).length);
-  const perQ=QUESTIONS.map((Q,qi)=>{let ok=0,tot=0;rows.forEach(r=>{const a=Array.isArray(r.jawaban)?r.jawaban[qi]:null;if(a!=null){tot++;if(a===Q.correct)ok++;}});return {qi,pct:tot?Math.round(ok/tot*100):0,tot};});
+  const pkRows=rows.filter(r=>pkOf(r)===PKSULIT), pkSoal=PAKET[PKSULIT].soal;
+  const perQ=pkSoal.map((Q,qi)=>{let ok=0,tot=0;pkRows.forEach(r=>{const a=Array.isArray(r.jawaban)?r.jawaban[qi]:null;if(a!=null){tot++;if(a===Q.correct)ok++;}});return {qi,pct:tot?Math.round(ok/tot*100):0,tot};});
   const km={}; rows.forEach(r=>{const k=r.kelas||'—';(km[k]=km[k]||[]).push(r.nilai);});
   const perKelas=Object.entries(km).map(([k,v])=>({k,avg:Math.round(v.reduce((a,b)=>a+b,0)/v.length),n:v.length})).sort((a,b)=>b.avg-a.avg);
   return {n,avg,max,min,top,uniq,lulus,buckets,perQ,perKelas}; }
@@ -305,18 +315,19 @@ function chartHtml(S){ const mx=Math.max(1,...S.buckets.map(b=>b.c)),ymax=Math.c
   return `<div class="chartbox"><div class="yaxis">${yl}</div><div class="chart">${gl}${S.buckets.map(b=>`<div class="bar"><div class="n tnum">${b.c}</div><div class="col" data-h="${Math.round(b.c/ymax*100)}" style="height:0"></div><div class="lbl">${b.l}</div></div>`).join('')}</div></div>`; }
 function perKelasHtml(S){ return S.perKelas.length?S.perKelas.map(k=>`<div class="hbar"><div class="k">${esc(k.k)}</div><div class="m"><i data-w="${k.avg}" style="width:0;background:${kelasColor(k.k)}"></i></div><div class="v tnum">${k.avg}<small> /100</small></div></div>`).join(''):'<div class="muted" style="font-size:13px">Belum ada data.</div>'; }
 function soalTersulitHtml(S){ const h=[...S.perQ].filter(q=>q.tot>0).sort((a,b)=>a.pct-b.pct).slice(0,4); const pc=p=>p<40?'var(--red)':p<60?'var(--orange)':'var(--green)';
-  return h.length?h.map(q=>`<div class="srow"><div class="st">Soal ${q.qi+1} · ${esc(QUESTIONS[q.qi].t)}</div><div class="sm"><i style="width:${q.pct}%;background:${pc(q.pct)}"></i></div><span class="pct" style="${scoreStyle(q.pct)}">${q.pct}%</span></div>`).join(''):'<div class="muted" style="font-size:13px">Belum ada data.</div>'; }
+  return h.length?h.map(q=>`<div class="srow"><div class="st">Soal ${q.qi+1} · ${esc(PAKET[PKSULIT].soal[q.qi].t)}</div><div class="sm"><i style="width:${q.pct}%;background:${pc(q.pct)}"></i></div><span class="pct" style="${scoreStyle(q.pct)}">${q.pct}%</span></div>`).join(''):'<div class="muted" style="font-size:13px">Belum ada data untuk paket ini.</div>'; }
 function feedHtml(rows,newIds){ const rec=[...rows].sort((a,b)=>+new Date(b.created_at)-+new Date(a.created_at)).slice(0,6);
-  return rec.length?rec.map(r=>`<div class="fitem ${newIds&&newIds.has(r.id)?'new':''}"><div class="av" style="background:${avatarColor(r.nama)}">${initials(r.nama)}</div><div class="fm"><b>${esc(r.nama)}</b><span>${esc(r.kelas)} · ${MATERI}</span></div><div class="fr">${relTime(r.created_at)} <span class="ok">${svg('check','ic')}</span></div></div>`).join(''):`<div class="empty" style="padding:20px">${svg('inbox')}<div>Belum ada pengumpulan.</div></div>`; }
+  return rec.length?rec.map(r=>`<div class="fitem ${newIds&&newIds.has(r.id)?'new':''}"><div class="av" style="background:${avatarColor(r.nama)}">${initials(r.nama)}</div><div class="fm"><b>${esc(r.nama)}</b><span>${esc(r.kelas)} · ${esc(pkShort(pkOf(r)))}</span></div><div class="fr">${relTime(r.created_at)} <span class="ok">${svg('check','ic')}</span></div></div>`).join(''):`<div class="empty" style="padding:20px">${svg('inbox')}<div>Belum ada pengumpulan.</div></div>`; }
 function rowsHtml(list,newIds){ return list.map((r,i)=>`<tr data-id="${r.id}" class="${newIds&&newIds.has(r.id)?'new':''}">
   <td><div class="tname"><div class="av" style="background:${avatarColor(r.nama)}">${initials(r.nama)}</div><span class="nm" style="font-weight:600">${esc(r.nama)}</span></div></td>
-  <td><span class="badge">${esc(r.kelas)}</span></td><td class="muted">${esc(r.sekolah)}</td><td><span class="score tnum" style="${scoreStyle(r.nilai)}">${r.nilai}</span></td>
+  <td><span class="badge">${esc(r.kelas)}</span></td><td class="muted">${esc(r.sekolah)}</td><td><span class="badge" style="opacity:.85">${esc(pkShort(pkOf(r)))}</span></td><td><span class="score tnum" style="${scoreStyle(r.nilai)}">${r.nilai}</span></td>
   <td class="tnum">${r.benar} / ${r.jumlah_soal||20}</td><td class="muted tnum">${relTime(r.created_at)}</td><td><button class="dots">${svg('dots')}</button></td></tr>`).join(''); }
 function tableShell(S){ const kOpts=[...new Set(ROWS.map(r=>r.kelas).filter(Boolean))].sort(),sOpts=[...new Set(ROWS.map(r=>r.sekolah).filter(Boolean))].sort();
   return `<div class="toolbar"><div class="search">${svg('search')}<input id="q" type="search" placeholder="Cari nama, kelas, atau sekolah…" value="${esc(FILTER.q)}"></div>
     <select class="miniselect" id="fkelas"><option value="">Semua Kelas</option>${kOpts.map(k=>`<option ${FILTER.kelas===k?'selected':''}>${esc(k)}</option>`).join('')}</select>
-    <select class="miniselect" id="fsekolah"><option value="">Semua Sekolah</option>${sOpts.map(k=>`<option ${FILTER.sekolah===k?'selected':''}>${esc(k)}</option>`).join('')}</select></div>
-    <div class="tablewrap"><table><thead><tr>${th('nama','Nama Siswa')}${th('kelas','Kelas')}${th('sekolah','Sekolah')}${th('nilai','Nilai')}${th('benar','Benar')}${th('created_at','Waktu')}<th>Aksi</th></tr></thead><tbody id="tbody"></tbody></table></div>`; }
+    <select class="miniselect" id="fsekolah"><option value="">Semua Sekolah</option>${sOpts.map(k=>`<option ${FILTER.sekolah===k?'selected':''}>${esc(k)}</option>`).join('')}</select>
+    <select class="miniselect" id="fpaket"><option value="">Semua Paket</option>${pkOptions(FILTER.paket)}</select></div>
+    <div class="tablewrap"><table><thead><tr>${th('nama','Nama Siswa')}${th('kelas','Kelas')}${th('sekolah','Sekolah')}${th('paket','Paket')}${th('nilai','Nilai')}${th('benar','Benar')}${th('created_at','Waktu')}<th>Aksi</th></tr></thead><tbody id="tbody"></tbody></table></div>`; }
 function th(k,l){ const a=SORT.key===k; return `<th data-key="${k}" class="${a?'active':''}">${l} <span class="sar">${a?(SORT.dir>0?'▲':'▼'):'↕'}</span></th>`; }
 
 // ================= HALAMAN: BERANDA =================
@@ -324,7 +335,7 @@ function paintBeranda(c){ TAB='ringkasan'; const S=stats(ROWS);
   const tools=`<div class="tabs"><button class="tab on" data-tab="ringkasan">${svg('grid')}Ringkasan</button><button class="tab" data-tab="bank">${svg('book')}Bank Soal</button></div><button class="pillbtn" id="csvbtn">${svg('down')}Ekspor CSV</button>`;
   c.innerHTML=head('Hasil Kuis Siswa','Pantau performa dan perkembangan siswa secara real-time',tools)+`<div id="pagebody">${berandaBody(S,new Set())}</div>`;
   wireHead(c);
-  $$('.tab',c).forEach(t=>t.addEventListener('click',()=>{ TAB=t.dataset.tab; $$('.tab',c).forEach(x=>x.classList.toggle('on',x===t)); const pb=$('#pagebody'); if(TAB==='bank'){ pb.innerHTML=bankBody(); } else { pb.innerHTML=berandaBody(stats(ROWS),new Set()); wireBeranda(); } }));
+  $$('.tab',c).forEach(t=>t.addEventListener('click',()=>{ TAB=t.dataset.tab; $$('.tab',c).forEach(x=>x.classList.toggle('on',x===t)); const pb=$('#pagebody'); if(TAB==='bank'){ pb.innerHTML=bankBody(); wireBank(pb); } else { pb.innerHTML=berandaBody(stats(ROWS),new Set()); wireBeranda(); } }));
   wireBeranda();
 }
 function berandaBody(S,newIds){ return `
@@ -340,7 +351,7 @@ function berandaBody(S,newIds){ return `
     <div class="card reveal d1"><div class="card-h"><div class="ti"><div class="ci">${svg('layers')}</div><div><h2>Rata-rata per Kelas</h2><p class="csub">Nilai rata-rata tiap kelas</p></div></div></div><div class="hbars" id="perkelas">${perKelasHtml(S)}</div></div>
   </div>
   <div class="grid2b">
-    <div class="card reveal"><div class="card-h"><div class="ti"><div class="ci">${svg('target')}</div><div><h2>Soal Tersulit</h2><p class="csub">Persentase siswa menjawab benar</p></div></div></div><div class="slist" id="soaltersulit">${soalTersulitHtml(S)}</div></div>
+    <div class="card reveal"><div class="card-h"><div class="ti"><div class="ci">${svg('target')}</div><div><h2>Soal Tersulit</h2><p class="csub">Persentase siswa menjawab benar</p></div></div><select class="miniselect" id="pksulit">${pkOptions(PKSULIT)}</select></div><div class="slist" id="soaltersulit">${soalTersulitHtml(S)}</div></div>
     <div class="card reveal d1"><div class="card-h"><div class="ti"><div class="ci">${svg('activity')}</div><div><h2>Aktivitas Terbaru</h2><p class="csub">Pengumpulan paling baru</p></div></div><button class="pillbtn" data-goto="aktivitas" style="height:32px;font-size:12px">Lihat Semua</button></div><div class="feed" id="feed">${feedHtml(ROWS,newIds)}</div></div>
   </div>
   <div class="card reveal"><div class="card-h"><div class="ti"><div class="ci">${svg('users')}</div><div><h2>Daftar Siswa <span class="muted" style="font-weight:600;font-size:13px" id="siswacount">${VIEWlen()}</span></h2><p class="csub">Klik baris untuk detail jawaban</p></div></div><button class="pillbtn" data-goto="siswa" style="height:32px;font-size:12px">Lihat Semua</button></div>
@@ -348,6 +359,7 @@ function berandaBody(S,newIds){ return `
 function VIEWlen(){ applyFilterSort(); return VIEW.length+' siswa'; }
 
 function wireBeranda(){ applyFilterSort(); const tb=$('#tbody'); if(tb){ tb.innerHTML=rowsHtml(VIEW.slice(0,6),new Set()); wireRows(tb); }
+  const ps=$('#pksulit'); if(ps) ps.addEventListener('change',e=>{ PKSULIT=e.target.value; const S=stats(ROWS); const sl=$('#soaltersulit'); if(sl){ sl.innerHTML=soalTersulitHtml(S); animateBars(); } });
   animateBars(); countAll();
   wireFilters(()=>{ const tb=$('#tbody'); if(tb){tb.innerHTML=rowsHtml(VIEW.slice(0,6),new Set());wireRows(tb);} const sc=$('#siswacount'); if(sc)sc.textContent=VIEW.length+' siswa'; });
   $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>gotoPage(b.dataset.goto)));
@@ -386,15 +398,18 @@ function paintKelas(c){ const S=stats(ROWS);
 }
 
 // ================= HALAMAN: BANK SOAL =================
-function bankBody(){ return `<div class="bankhead">20 soal kuis beserta <b style="color:var(--green)">kunci jawaban</b> dan alasannya — sumber tunggal materi. Sama persis dengan yang dikerjakan siswa.</div>
-  <div class="bank">${QUESTIONS.map((Q,i)=>`<div class="qbank reveal"><span class="qb-n">Soal ${i+1} · ${esc(Q.t)}</span><div class="qb-q">${esc(Q.q)}</div>${Q.fig?`<div class="qb-fig">${FIG[Q.fig]}</div>`:''}
+function bankBody(){ const P=PAKET[PKBANK], S=P.soal;
+  return `<div class="bankhead" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span>${PAKET_TOTAL} soal dalam ${Object.keys(PAKET).length} paket beserta <b style="color:var(--green)">kunci jawaban</b> dan alasannya. Paket:</span>
+    <select class="miniselect" id="pkbank">${pkOptions(PKBANK)}</select><span class="muted" style="font-size:12px">${S.length} soal · ${esc(P.topik)} · ${esc(P.level)}</span></div>
+  <div class="bank">${S.map((Q,i)=>`<div class="qbank reveal"><span class="qb-n">Soal ${i+1} · ${esc(Q.t)}</span><div class="qb-q">${esc(Q.q)}</div>${Q.fig&&FIG[Q.fig]?`<div class="qb-fig">${FIG[Q.fig]}</div>`:''}
     <ul class="qb-opts">${Q.opts.map((o,k)=>`<li class="${k===Q.correct?'correct':''}"><b>${LETTERS[k]}</b> ${esc(o)}${k===Q.correct?' <em>✓ Kunci</em>':''}</li>`).join('')}</ul>
     <div class="qb-why"><b>Mengapa ${LETTERS[Q.correct]} benar:</b> ${esc(Q.pembahasan)}</div></div>`).join('')}</div>`; }
-function paintBank(c){ c.innerHTML=head('Bank Soal','Semua soal, kunci jawaban, dan alasannya')+bankBody(); wireHead(c); }
+function wireBank(root){ const s=$('#pkbank',root||document); if(s) s.addEventListener('change',e=>{ PKBANK=e.target.value; const pb=$('#pagebody'); if(pb){ pb.innerHTML=bankBody(); wireBank(pb); } }); }
+function paintBank(c){ c.innerHTML=head('Bank Soal','Semua soal, kunci jawaban, dan alasannya per paket')+`<div id="pagebody">${bankBody()}</div>`; wireHead(c); wireBank(c); }
 
 // ================= HALAMAN: AKTIVITAS =================
 function paintAktivitas(c){ const rec=[...ROWS].sort((a,b)=>+new Date(b.created_at)-+new Date(a.created_at));
-  c.innerHTML=head('Aktivitas','Log pengumpulan jawaban (terbaru di atas)')+`<div class="card reveal"><div class="feed">${rec.length?rec.map(r=>`<div class="fitem" data-id="${r.id}" style="cursor:pointer"><div class="av" style="background:${avatarColor(r.nama)}">${initials(r.nama)}</div><div class="fm"><b>${esc(r.nama)}</b><span>${esc(r.kelas)} · ${esc(r.sekolah)} · ${MATERI}</span></div><div class="fr"><span class="score tnum" style="${scoreStyle(r.nilai)}">${r.nilai}</span> ${relTime(r.created_at)} <span class="ok">${svg('check','ic')}</span></div></div>`).join(''):`<div class="empty">${svg('inbox')}<div>Belum ada aktivitas.</div></div>`}</div></div>`;
+  c.innerHTML=head('Aktivitas','Log pengumpulan jawaban (terbaru di atas)')+`<div class="card reveal"><div class="feed">${rec.length?rec.map(r=>`<div class="fitem" data-id="${r.id}" style="cursor:pointer"><div class="av" style="background:${avatarColor(r.nama)}">${initials(r.nama)}</div><div class="fm"><b>${esc(r.nama)}</b><span>${esc(r.kelas)} · ${esc(r.sekolah)} · ${esc(pkShort(pkOf(r)))}</span></div><div class="fr"><span class="score tnum" style="${scoreStyle(r.nilai)}">${r.nilai}</span> ${relTime(r.created_at)} <span class="ok">${svg('check','ic')}</span></div></div>`).join(''):`<div class="empty">${svg('inbox')}<div>Belum ada aktivitas.</div></div>`}</div></div>`;
   wireHead(c); $$('.fitem[data-id]').forEach(f=>f.addEventListener('click',()=>{ const r=ROWS.find(x=>x.id==f.dataset.id); if(r) openDetail(r); }));
 }
 
@@ -430,10 +445,11 @@ function wireHead(c){ const csv=$('#csvbtn',c); if(csv) csv.addEventListener('cl
 function wireFilters(after){ const q=$('#q'); if(q) q.addEventListener('input',debounce(e=>{ FILTER.q=e.target.value; applyFilterSort(); after(); },170));
   const fk=$('#fkelas'); if(fk) fk.addEventListener('change',e=>{ FILTER.kelas=e.target.value; applyFilterSort(); after(); });
   const fs=$('#fsekolah'); if(fs) fs.addEventListener('change',e=>{ FILTER.sekolah=e.target.value; applyFilterSort(); after(); });
+  const fp=$('#fpaket'); if(fp) fp.addEventListener('change',e=>{ FILTER.paket=e.target.value; applyFilterSort(); after(); });
   $$('th[data-key]').forEach(h=>h.addEventListener('click',()=>{ const k=h.dataset.key; if(SORT.key===k)SORT.dir*=-1; else{SORT.key=k;SORT.dir=1;} applyFilterSort(); renderPage(); })); }
 function wireRows(tb){ tb.querySelectorAll('tr').forEach(tr=>tr.addEventListener('click',()=>{ const r=ROWS.find(x=>x.id==tr.dataset.id); if(r) openDetail(r); })); }
-function applyFilterSort(){ const q=FILTER.q.trim().toLowerCase(); VIEW=ROWS.filter(r=>{ if(FILTER.kelas&&r.kelas!==FILTER.kelas)return false; if(FILTER.sekolah&&r.sekolah!==FILTER.sekolah)return false; if(q&&!`${r.nama} ${r.kelas} ${r.sekolah}`.toLowerCase().includes(q))return false; return true; });
-  const {key,dir}=SORT; VIEW.sort((a,b)=>{ let x=a[key],y=b[key]; if(key==='created_at'){x=+new Date(x);y=+new Date(y);} if(typeof x==='string'){x=x.toLowerCase();y=(y||'').toLowerCase();} return x<y?-dir:x>y?dir:0; }); }
+function applyFilterSort(){ const q=FILTER.q.trim().toLowerCase(); VIEW=ROWS.filter(r=>{ if(FILTER.kelas&&r.kelas!==FILTER.kelas)return false; if(FILTER.sekolah&&r.sekolah!==FILTER.sekolah)return false; if(FILTER.paket&&pkOf(r)!==FILTER.paket)return false; if(q&&!`${r.nama} ${r.kelas} ${r.sekolah}`.toLowerCase().includes(q))return false; return true; });
+  const {key,dir}=SORT; VIEW.sort((a,b)=>{ let x=key==='paket'?pkOf(a):a[key],y=key==='paket'?pkOf(b):b[key]; if(key==='created_at'){x=+new Date(x);y=+new Date(y);} if(typeof x==='string'){x=x.toLowerCase();y=(y||'').toLowerCase();} return x<y?-dir:x>y?dir:0; }); }
 function animateBars(){ requestAnimationFrame(()=>requestAnimationFrame(()=>{ $$('.col').forEach(c=>c.style.height=c.dataset.h+'%'); $$('.hbar i[data-w]').forEach(m=>m.style.width=m.dataset.w+'%'); })); }
 function countAll(){ requestAnimationFrame(()=>$$('[data-count]').forEach(n=>countTo(n,parseInt(n.dataset.count)||0,true))); }
 function countTo(node,target,fromZero){ const start=fromZero?0:(parseInt(node.textContent.replace(/\D/g,''))||0); if(start===target){node.textContent=target;return;} const dur=650,t0=performance.now(); const step=t=>{ const k=Math.min(1,(t-t0)/dur),e=1-Math.pow(1-k,3); node.textContent=Math.round(start+(target-start)*e); if(k<1)requestAnimationFrame(step); }; requestAnimationFrame(step); }
@@ -441,16 +457,17 @@ function debounce(fn,ms){ let t; return (...a)=>{ clearTimeout(t); t=setTimeout(
 
 // ---- detail modal ----
 function openDetail(r){ const jw=Array.isArray(r.jawaban)?r.jawaban:[]; const grade=r.nilai>=85?'Sangat Baik':r.nilai>=70?'Baik':r.nilai>=55?'Cukup':'Perlu Belajar Lagi';
-  const items=QUESTIONS.map((Q,i)=>{ const ua=jw[i],ok=ua===Q.correct; const opts=Q.opts.map((o,k)=>{ const cls=k===Q.correct?'c':(k===ua?'w':''); const tag=k===Q.correct?' <em>(kunci)</em>':(k===ua&&!ok?' <em>(jawaban)</em>':''); return `<li class="${cls}"><b>${LETTERS[k]}</b> ${esc(o)}${tag}</li>`; }).join('');
-    return `<div class="mitem ${ok?'ok':'no'}"><div class="mq"><span class="mmark">${ok?'✓':'✕'}</span><span><b>${i+1}.</b> ${esc(Q.q)}</span></div>${Q.fig?`<div class="qb-fig" style="margin:9px 0 0">${FIG[Q.fig]}</div>`:''}<ul class="mopts">${opts}</ul><div class="mnote"><b>Pembahasan:</b> ${esc(Q.pembahasan)}</div></div>`; }).join('');
-  const ov=el('div','overlay'); ov.innerHTML=`<div class="modal" role="dialog" aria-modal="true"><div class="modal-h"><div><div class="who">${esc(r.nama)}</div><div class="meta">${esc(r.kelas)} · ${esc(r.sekolah)} · ${fmtDate(r.created_at)}${r.durasi_detik?` · ${Math.floor(r.durasi_detik/60)}m ${r.durasi_detik%60}s`:''}</div><div class="modal-scoreline"><span class="score tnum" style="${scoreStyle(r.nilai)};min-width:56px;font-size:18px">${r.nilai}</span><span class="muted">${grade} · benar ${r.benar}/${r.jumlah_soal||20}</span></div></div><button class="iconbtn" id="mclose">${svg('x')}</button></div><div class="modal-body">${items}</div></div>`;
+  const pkKey=pkOf(r), SOALR=PAKET[pkKey].soal;
+  const items=SOALR.map((Q,i)=>{ const ua=jw[i],ok=ua===Q.correct; const opts=Q.opts.map((o,k)=>{ const cls=k===Q.correct?'c':(k===ua?'w':''); const tag=k===Q.correct?' <em>(kunci)</em>':(k===ua&&!ok?' <em>(jawaban)</em>':''); return `<li class="${cls}"><b>${LETTERS[k]}</b> ${esc(o)}${tag}</li>`; }).join('');
+    return `<div class="mitem ${ok?'ok':'no'}"><div class="mq"><span class="mmark">${ok?'✓':'✕'}</span><span><b>${i+1}.</b> ${esc(Q.q)}</span></div>${Q.fig&&FIG[Q.fig]?`<div class="qb-fig" style="margin:9px 0 0">${FIG[Q.fig]}</div>`:''}<ul class="mopts">${opts}</ul><div class="mnote"><b>Pembahasan:</b> ${esc(Q.pembahasan)}</div></div>`; }).join('');
+  const ov=el('div','overlay'); ov.innerHTML=`<div class="modal" role="dialog" aria-modal="true"><div class="modal-h"><div><div class="who">${esc(r.nama)}</div><div class="meta">${esc(r.kelas)} · ${esc(r.sekolah)} · <b>${esc(pkShort(pkKey))}</b> · ${fmtDate(r.created_at)}${r.durasi_detik?` · ${Math.floor(r.durasi_detik/60)}m ${r.durasi_detik%60}s`:''}</div><div class="modal-scoreline"><span class="score tnum" style="${scoreStyle(r.nilai)};min-width:56px;font-size:18px">${r.nilai}</span><span class="muted">${grade} · benar ${r.benar}/${r.jumlah_soal||20}</span></div></div><button class="iconbtn" id="mclose">${svg('x')}</button></div><div class="modal-body">${items}</div></div>`;
   document.body.appendChild(ov); const close=()=>ov.remove(); ov.addEventListener('click',e=>{ if(e.target===ov)close(); }); $('#mclose',ov).addEventListener('click',close);
   document.addEventListener('keydown',function h(e){ if(e.key==='Escape'){close();document.removeEventListener('keydown',h);} }); }
 
 // ---- CSV ----
 function exportCSV(){ const rows=VIEW.length?VIEW:ROWS; if(!rows.length){ toast('Belum ada data'); return; }
-  const H=['Nama','Kelas','Sekolah','Nilai','Benar','Salah','Waktu','Durasi (detik)'],q=v=>`"${String(v==null?'':v).replace(/"/g,'""')}"`;
-  const lines=[H.join(',')].concat(rows.map(r=>[r.nama,r.kelas,r.sekolah,r.nilai,r.benar,r.salah,fmtDate(r.created_at),r.durasi_detik].map(q).join(',')));
+  const H=['Nama','Kelas','Sekolah','Paket','Nilai','Benar','Salah','Waktu','Durasi (detik)'],q=v=>`"${String(v==null?'':v).replace(/"/g,'""')}"`;
+  const lines=[H.join(',')].concat(rows.map(r=>[r.nama,r.kelas,r.sekolah,pkShort(pkOf(r)),r.nilai,r.benar,r.salah,fmtDate(r.created_at),r.durasi_detik].map(q).join(',')));
   const a=el('a'); a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'})); a.download=`hasil-kuis-${new Date().toISOString().slice(0,10)}.csv`; a.click(); toast(`${rows.length} baris diekspor`); }
 
 // ================= BOOT =================
